@@ -363,6 +363,8 @@ textarea.note { width:100%; min-height:64px; border:1.5px solid var(--line); bor
 /* Toast */
 .toasts { position:fixed; left:50%; bottom:calc(20px + var(--sab,0px)); transform:translateX(-50%); z-index:100; display:grid; gap:8px; width:min(92vw, 420px); pointer-events:none; }
 .toast { background:var(--ink); color:var(--bg); padding:12px 16px; border-radius:12px; font-weight:600; box-shadow:var(--shadow); animation:pop .2s ease; }
+.toast-act { pointer-events:auto; border:0; font:inherit; font-weight:600; text-align:left; display:flex; align-items:center; gap:12px; cursor:pointer; width:100%; }
+.toast-act span { margin-left:auto; color:var(--accent-soft, #9fe0b8); white-space:nowrap; }
 @keyframes pop { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:none; } }
 
 @media (prefers-reduced-motion: reduce) {
@@ -716,7 +718,7 @@ const I18N = {
     pantryTitle:'Dolabında ne var?', pantryPh:'Malzeme yaz, Enter’a bas', cuisineTitle:'Mutfak (isteğe bağlı)', dietTitle:'Beslenme tercihleri',
     timeLabel:'En fazla süre (dk)', diffLabel:'Zorluk', servingsLabel:'Kişi sayısı', countLabel:'Tarif sayısı',
     any:'Fark etmez', easy:'Kolay', medium:'Orta', hard:'Zor', find:'Tarif bul', more:'Daha fazla tarif',
-    tabResults:'Öneriler', tabFav:'Favoriler', onlyComplete:'Eksiksiz olanlar', sortMatch:'En uygun', sortTime:'En hızlı', sortKcal:'En hafif',
+    tabResults:'Öneriler', tabFav:'Favoriler ve Günlük', diaryOpen:'Günlüğü aç', updReady:'Yeni sürüm hazır', updGo:'Güncelle', updDone:'Güncelleme indirildi', updRestart:'Yeniden başlat', onlyComplete:'Eksiksiz olanlar', sortMatch:'En uygun', sortTime:'En hızlı', sortKcal:'En hafif',
     loadingMore:'Yeni tarifler hazırlanıyor…',
     modePantry:'Dolabımda ne var', modeCrave:'Canım ne istiyor',
     craveTitle:'Ne yemek istiyorsun?', cravePh:'mantı, lazanya, sushi…', craveEmptyTitle:'Canın ne çekiyor?', craveEmptyText:'Yemeğin adını yaz, "Tarifi bul" ile tarifini, "Restoranları bul" ile yakınındaki yerleri getir.', craveFind:'🍳 Tarifi bul', restFind:'🍽️ Restoranları bul', craveMore:'Hızlı ve hafif sürümleri de getir', restSearching:'Restoranlar aranıyor…', restAI:'Yapay zekâ güncel web ve harita verisinden derledi; puanları haritada doğrula.', restPlain:'Yapay zekâ önerisi: güncel puan ve açık/kapalı bilgisi için haritada doğrula.', craveSugg:['mantı','karnıyarık','lahmacun','lazanya','ramen','burger','sushi','pizza','köfte','brownie'],
@@ -801,7 +803,7 @@ const I18N = {
     pantryTitle:'What’s in your kitchen?', pantryPh:'Type an ingredient, press Enter', cuisineTitle:'Cuisine (optional)', dietTitle:'Dietary needs',
     timeLabel:'Max time (min)', diffLabel:'Difficulty', servingsLabel:'Servings', countLabel:'Recipes',
     any:'Any', easy:'Easy', medium:'Medium', hard:'Hard', find:'Find recipes', more:'More recipes',
-    tabResults:'Suggestions', tabFav:'Favorites', onlyComplete:'Nothing missing', sortMatch:'Best match', sortTime:'Fastest', sortKcal:'Lightest',
+    tabResults:'Suggestions', tabFav:'Favorites & Diary', diaryOpen:'Open diary', updReady:'A new version is available', updGo:'Update', updDone:'Update downloaded', updRestart:'Restart', onlyComplete:'Nothing missing', sortMatch:'Best match', sortTime:'Fastest', sortKcal:'Lightest',
     loadingMore:'Preparing new recipes…',
     modePantry:'What\'s in my fridge', modeCrave:'What I\'m craving',
     craveTitle:'What do you feel like eating?', cravePh:'lasagna, ramen, tacos…', craveEmptyTitle:'What are you craving?', craveEmptyText:'Type a dish, then "Find the recipe" for the recipe or "Find restaurants" for places near you.', craveFind:'🍳 Find the recipe', restFind:'🍽️ Find restaurants', craveMore:'Also get the quick & light versions', restSearching:'Searching restaurants…', restAI:'Compiled by AI from current web and map data; verify ratings on the map.', restPlain:'AI suggestion: check current ratings and opening hours on the map.', craveSugg:['lasagna','ramen','tacos','burger','sushi','pizza','pad thai','curry','meatballs','brownies'],
@@ -940,11 +942,22 @@ const t = (k, v = {}) => {
   return s;
 };
 
-function toast(msg) {
-  const el = document.createElement('div');
-  el.className = 'toast'; el.textContent = msg;
+function toast(msg, action, ms) {
+  const el = document.createElement(action ? 'button' : 'div');
+  el.className = 'toast' + (action ? ' toast-act' : '');
+  el.textContent = msg;
+  if (action) { el.type = 'button'; const s = document.createElement('span'); s.textContent = action.label + ' →'; el.appendChild(s); el.addEventListener('click', () => { el.remove(); action.fn(); }); }
   $('#toasts').appendChild(el);
-  setTimeout(() => el.remove(), 2600);
+  if (ms !== 0) setTimeout(() => el.remove(), ms || (action ? 5000 : 2600));
+  return el;
+}
+// Play uygulama içi güncelleme (yerel köprüden çağrılır)
+window.onUpdateAvailable = () => { if (NATIVE && NATIVE.startUpdate) toast(t('updReady'), { label: t('updGo'), fn: () => NATIVE.startUpdate() }, 12000); };
+window.onUpdateDownloaded = () => { if (NATIVE && NATIVE.completeUpdate) toast(t('updDone'), { label: t('updRestart'), fn: () => NATIVE.completeUpdate() }, 0); };
+function openDiary() {
+  document.querySelectorAll('.overlay').forEach(o => { if (!o.hidden) closeOverlay(o); });
+  view = 'fav'; render();
+  const d = document.querySelector('#status .diary'); if (d) d.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function fmtAmt(n) {
@@ -2068,7 +2081,7 @@ function shareCard(r) {
    ===================================================================== */
 function logCooked(r) {
   cooked.unshift({ id: r.id, name: r.name, emoji: r.emoji, cuisine: r.cuisine, at: new Date().toISOString(), recipe: r });
-  cooked = cooked.slice(0, 200); store.set('cooked', cooked); toast(t('cookedToast')); syncReminder();
+  cooked = cooked.slice(0, 200); store.set('cooked', cooked); toast(t('cookedToast'), { label: t('diaryOpen'), fn: openDiary }); syncReminder();
 }
 function diaryHtml() {
   const now = new Date(), m = now.getMonth(), yr = now.getFullYear();

@@ -51,4 +51,5 @@ dependencies {
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("com.android.billingclient:billing-ktx:8.0.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")
+    implementation("com.google.android.play:app-update-ktx:2.1.0")
 }

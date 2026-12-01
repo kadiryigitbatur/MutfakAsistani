@@ -49,6 +49,13 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
+import com.google.android.play.core.appupdate.AppUpdateManager
+import com.google.android.play.core.appupdate.AppUpdateManagerFactory
+import com.google.android.play.core.appupdate.AppUpdateOptions
+import com.google.android.play.core.install.InstallStateUpdatedListener
+import com.google.android.play.core.install.model.AppUpdateType
+import com.google.android.play.core.install.model.InstallStatus
+import com.google.android.play.core.install.model.UpdateAvailability
 
 class MainActivity : ComponentActivity() {
 
@@ -95,6 +102,30 @@ class MainActivity : ComponentActivity() {
         }
     }
     private var pageReady = false
+    // Play uygulama içi güncelleme: öncelik >= 4 ise zorunlu (tam ekran), değilse esnek (altta çubuk)
+    private val updates: AppUpdateManager by lazy { AppUpdateManagerFactory.create(this) }
+    private var updateOffered = false
+    private val updateLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()) { }
+    private val installListener = InstallStateUpdatedListener { st ->
+        if (st.installStatus() == InstallStatus.DOWNLOADED) js("window.onUpdateDownloaded&&onUpdateDownloaded()")
+    }
+    private fun checkForUpdate() {
+        try {
+            updates.appUpdateInfo.addOnSuccessListener { info ->
+                when {
+                    info.installStatus() == InstallStatus.DOWNLOADED -> js("window.onUpdateDownloaded&&onUpdateDownloaded()")
+                    info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS ->
+                        updates.startUpdateFlowForResult(info, updateLauncher, AppUpdateOptions.defaultOptions(AppUpdateType.IMMEDIATE))
+                    info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE && info.updatePriority() >= 4 && info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE) ->
+                        updates.startUpdateFlowForResult(info, updateLauncher, AppUpdateOptions.defaultOptions(AppUpdateType.IMMEDIATE))
+                    info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE && info.isUpdateTypeAllowed(AppUpdateType.FLEXIBLE) && !updateOffered -> {
+                        updateOffered = true
+                        js("window.onUpdateAvailable&&onUpdateAvailable()")
+                    }
+                }
+            }
+        } catch (_: Exception) { /* Play dışından kurulduysa sessizce geç */ }
+    }
     private val startedAt = SystemClock.uptimeMillis()
     private var intro: View? = null
     private var safeCss = ""
@@ -176,6 +207,7 @@ class MainActivity : ComponentActivity() {
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String) {
                 pageReady = true
+                view.postDelayed({ checkForUpdate() }, 3000)
                 if (safeCss.isNotEmpty()) view.evaluateJavascript(safeCss, null)
                 // Intro en az 1,5 sn görünür, sonra yumuşakça kaybolur
                 val wait = (1500 - (SystemClock.uptimeMillis() - startedAt)).coerceAtLeast(0)
@@ -265,7 +297,15 @@ class MainActivity : ComponentActivity() {
         js("window.openFromNative && window.openFromNative(${jsStr(id)})")
     }
 
-    override fun onDestroy() { if (::voice.isInitialized) voice.release(); super.onDestroy() }
+    override fun onResume() {
+        super.onResume()
+        if (pageReady) checkForUpdate()
+    }
+
+    override fun onDestroy() {
+        try { updates.unregisterListener(installListener) } catch (_: Exception) {}
+        if (::voice.isInitialized) voice.release(); super.onDestroy()
+    }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -276,6 +316,16 @@ class MainActivity : ComponentActivity() {
     private fun jsStr(s: String) = "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ") + "'"
 
     inner class Bridge {
+        @JavascriptInterface fun startUpdate() = runOnUiThread {
+            try {
+                updates.registerListener(installListener)
+                updates.appUpdateInfo.addOnSuccessListener { info ->
+                    if (info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE)
+                        updates.startUpdateFlowForResult(info, updateLauncher, AppUpdateOptions.defaultOptions(AppUpdateType.FLEXIBLE))
+                }
+            } catch (_: Exception) {}
+        }
+        @JavascriptInterface fun completeUpdate() = runOnUiThread { try { updates.completeUpdate() } catch (_: Exception) {} }
         @JavascriptInterface fun isPro(): Boolean = billing.isPro
         @JavascriptInterface fun getProPrice(): String = billing.price
         @JavascriptInterface fun buyPro() = runOnUiThread { billing.buy(this@MainActivity) }
