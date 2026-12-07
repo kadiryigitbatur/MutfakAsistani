@@ -47,7 +47,7 @@ jobs:
           echo "saglik: $H"
           echo "$H" | grep -q '"configured":true' || { echo "::error::Sunucu yanit vermedi: $URL"; exit 1; }
           # gercek bir kisa istekle uc uca dene
-          CODE=$(curl -s -o /tmp/r.json -w "%{http_code}" -X POST "$URL/v1/models/gemini-2.5-flash-lite:generateContent" -H "Content-Type: application/json" -H "Origin: https://appassets.androidplatform.net" -H "X-Install-Id: ci-check-$GITHUB_RUN_NUMBER" -d '{"contents":[{"role":"user","parts":[{"text":"Say OK"}]}]}')
+          CODE=$(curl -s -o /tmp/r.json -w "%{http_code}" -X POST "$URL/v1/models/gemini-3.5-flash-lite:generateContent" -H "Content-Type: application/json" -H "Origin: https://appassets.androidplatform.net" -H "X-Install-Id: ci-check-$GITHUB_RUN_NUMBER" -d '{"contents":[{"role":"user","parts":[{"text":"Say OK"}]}]}')
           echo "::notice::Sunucu hazir: $URL (Gemini deneme yaniti HTTP $CODE)"
           echo "url=$URL" >> "$GITHUB_OUTPUT"
       - name: Sunucu adresini uygulamaya ekle

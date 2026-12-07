@@ -20,7 +20,7 @@ const LIMIT_IP = 400;                      // IP başına günlük (aynı ağdak
 const CACHE_TTL = 3 * 24 * 3600;           // restoran sonuçları
 const REPORT_TTL = 90 * 24 * 3600;
 const MODEL_OK = /^gemini-[a-z0-9.\-]*flash[a-z0-9.\-]*$/;   // sadece Flash / Flash-Lite ailesi
-const DEFAULT_MODEL = 'gemini-2.5-flash-lite';
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 
 const day = () => new Date().toISOString().slice(0, 10);
 
