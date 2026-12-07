@@ -6,6 +6,7 @@
  *
  *   POST /v1/models/<model>:generateContent  → Gemini'ye iletir
  *   POST /v1/report                          → yapay zekâ içeriği bildirimlerini saklar (90 gün)
+ *   POST /v1/pro/verify                      → Play satın almasını Google'a sorarak doğrular
  *   GET  /v1/health                          → durum kontrolü
  *
  * Korumalar: model izin listesi, kurulum ve IP başına günlük sınır, istek boyutu sınırı,
@@ -16,6 +17,9 @@ const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models/';
 const ALLOWED_ORIGINS = ['https://appassets.androidplatform.net'];
 const MAX_BODY = 6 * 1024 * 1024;          // fotoğraf tarama dahil
 const LIMIT_INSTALL = 80;                  // kurulum başına günlük Gemini çağrısı (bir arama birden çok çağrı yapabilir)
+const LIMIT_PRO = 300;                     // doğrulanmış Pro kurulumlar
+const PACKAGE = 'com.mutfak.asistan';
+const PRODUCTS = ['pro_lifetime'];
 const LIMIT_IP = 400;                      // IP başına günlük (aynı ağdaki birçok telefon)
 const CACHE_TTL = 3 * 24 * 3600;           // restoran sonuçları
 const REPORT_TTL = 90 * 24 * 3600;
@@ -78,7 +82,8 @@ async function handleGemini(req, env, ctx, model) {
     if (hit) return new Response(hit, { status: 200, headers: { 'Content-Type': 'application/json', 'X-Cache': 'HIT', ...cors(req) } });
   }
 
-  if (!(await bump(env, 'i:' + install, LIMIT_INSTALL)) || !(await bump(env, 'p:' + ip, LIMIT_IP)))
+  const isPro = !!(await env.KV.get('pro:' + install));
+  if (!(await bump(env, 'i:' + install, isPro ? LIMIT_PRO : LIMIT_INSTALL)) || !(await bump(env, 'p:' + ip, LIMIT_IP)))
     return json(req, 429, { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'daily limit reached' } }, { 'X-Limit': 'daily' });
 
   const up = await fetch(GEMINI + encodeURIComponent(model) + ':generateContent', {
@@ -106,11 +111,63 @@ async function handleReport(req, env) {
   return json(req, 200, { ok: true });
 }
 
+/* ---------- Google Play satın alma doğrulaması (hizmet hesabı) ---------- */
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64urlStr = str => b64url(new TextEncoder().encode(str));
+
+async function googleToken(env) {
+  const cached = await env.KV.get('gtok');
+  if (cached) return cached;
+  const sa = JSON.parse(env.PLAY_SERVICE_ACCOUNT);
+  const now = Math.floor(Date.now() / 1000);
+  const head = b64urlStr(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claim = b64urlStr(JSON.stringify({ iss: sa.client_email, scope: 'https://www.googleapis.com/auth/androidpublisher', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 }));
+  const pem = sa.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const der = Uint8Array.from(atob(pem), c => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(head + '.' + claim));
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + head + '.' + claim + '.' + b64url(sig),
+  });
+  const d = await res.json();
+  if (!d.access_token) throw new Error('google auth ' + res.status + ' ' + JSON.stringify(d).slice(0, 200));
+  await env.KV.put('gtok', d.access_token, { expirationTtl: Math.max(60, (d.expires_in || 3600) - 300) });
+  return d.access_token;
+}
+
+async function handleVerify(req, env) {
+  if (!env.PLAY_SERVICE_ACCOUNT) return json(req, 200, { pro: null, reason: 'unconfigured' });
+  let b; try { b = await req.json(); } catch { return json(req, 400, { pro: null }); }
+  const token = String(b.token || ''), product = String(b.product || 'pro_lifetime');
+  const install = (req.headers.get('X-Install-Id') || '').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 64);
+  if (!PRODUCTS.includes(product) || !/^[A-Za-z0-9._\-]{20,600}$/.test(token) || !install) return json(req, 400, { pro: null });
+  if (!(await bump(env, 'v:' + install, 30))) return json(req, 429, { pro: null }, { 'X-Limit': 'daily' });
+
+  const ck = 'vr:' + (await sha256(token));
+  let out = JSON.parse((await env.KV.get(ck)) || 'null');
+  if (!out) {
+    try {
+      const at = await googleToken(env);
+      const r = await fetch(`https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${PACKAGE}/purchases/products/${product}/tokens/${encodeURIComponent(token)}`, { headers: { Authorization: 'Bearer ' + at } });
+      if (!r.ok) return json(req, 200, { pro: null, reason: 'play ' + r.status });
+      const p = await r.json();
+      // purchaseState: 0 satın alındı, 1 iptal / iade edildi, 2 beklemede
+      out = { pro: p.purchaseState === 0, state: p.purchaseState, final: p.purchaseState === 1, test: p.purchaseType === 0 };
+      await env.KV.put(ck, JSON.stringify(out), { expirationTtl: 6 * 3600 });
+    } catch (e) { return json(req, 200, { pro: null, reason: String(e.message || e).slice(0, 120) }); }
+  }
+  if (out.pro) await env.KV.put('pro:' + install, '1', { expirationTtl: 40 * 24 * 3600 });
+  else await env.KV.delete('pro:' + install);
+  return json(req, 200, out);
+}
+
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(req) });
-    if (req.method === 'GET' && url.pathname === '/v1/health') return json(req, 200, { ok: true, configured: !!env.GEMINI_API_KEY });
+    if (req.method === 'GET' && url.pathname === '/v1/health') return json(req, 200, { ok: true, configured: !!env.GEMINI_API_KEY, play: !!env.PLAY_SERVICE_ACCOUNT });
+    if (req.method === 'POST' && url.pathname === '/v1/pro/verify') return handleVerify(req, env);
     const m = url.pathname.match(/^\/v1\/models\/([^/:]+):generateContent$/);
     if (req.method === 'POST' && m) return handleGemini(req, env, ctx, m[1]);
     if (req.method === 'POST' && url.pathname === '/v1/report') return handleReport(req, env);

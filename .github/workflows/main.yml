@@ -22,6 +22,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PLAY_SERVICE_ACCOUNT: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then echo "::warning::Cloudflare secret'lari yok; eski yontem (anahtar uygulamada)"; exit 0; fi
           API=https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID
@@ -42,13 +43,14 @@ jobs:
           printf 'name = "wwk-api"\nmain = "worker.js"\ncompatibility_date = "2025-06-01"\nworkers_dev = true\n\n[[kv_namespaces]]\nbinding = "KV"\nid = "%s"\n' "$KV" > wrangler.toml
           npx -y wrangler@4 deploy 2>&1 | tail -5
           printf '%s' "$GEMINI_API_KEY" | npx -y wrangler@4 secret put GEMINI_API_KEY 2>&1 | tail -2
+          if [ -n "$PLAY_SERVICE_ACCOUNT" ]; then printf '%s' "$PLAY_SERVICE_ACCOUNT" | npx -y wrangler@4 secret put PLAY_SERVICE_ACCOUNT 2>&1 | tail -1; else echo "::warning::PLAY_SERVICE_ACCOUNT yok: Pro sunucuda dogrulanmiyor"; fi
           URL="https://wwk-api.$SUB.workers.dev"
           for i in $(seq 1 12); do H=$(curl -s "$URL/v1/health" || true); echo "$H" | grep -q '"configured":true' && break; sleep 5; done
           echo "saglik: $H"
           echo "$H" | grep -q '"configured":true' || { echo "::error::Sunucu yanit vermedi: $URL"; exit 1; }
           # gercek bir kisa istekle uc uca dene
           CODE=$(curl -s -o /tmp/r.json -w "%{http_code}" -X POST "$URL/v1/models/gemini-3.5-flash-lite:generateContent" -H "Content-Type: application/json" -H "Origin: https://appassets.androidplatform.net" -H "X-Install-Id: ci-check-$GITHUB_RUN_NUMBER" -d '{"contents":[{"role":"user","parts":[{"text":"Say OK"}]}]}')
-          echo "::notice::Sunucu hazir: $URL (Gemini deneme yaniti HTTP $CODE)"
+          echo "::notice::Sunucu hazir: $URL (Gemini deneme yaniti HTTP $CODE, saglik: $H)"
           echo "url=$URL" >> "$GITHUB_OUTPUT"
       - name: Sunucu adresini uygulamaya ekle
         env:

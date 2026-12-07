@@ -331,6 +331,8 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface fun buyPro() = runOnUiThread { billing.buy(this@MainActivity) }
         @JavascriptInterface fun restorePro() = runOnUiThread { billing.restore() }
         @JavascriptInterface fun refreshPro() = runOnUiThread { billing.start() }
+        @JavascriptInterface fun proToken(): String = billing.token
+        @JavascriptInterface fun revokePro() { billing.revoke() }
 
         @JavascriptInterface
         fun shareImage(title: String, dataUrl: String) = runOnUiThread {

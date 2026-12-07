@@ -45,6 +45,11 @@ class BillingManager(
 
     val isPro: Boolean get() = prefs.getBoolean("pro", false)
     val price: String get() = prefs.getString("price", "") ?: ""
+    /** Sunucunun Google Play'e sorarak doğrulaması için satın alma belirteci */
+    val token: String get() = prefs.getString("token", "") ?: ""
+
+    /** Sunucu iade/iptal bildirirse Pro'yu kapat */
+    fun revoke() { prefs.edit().putBoolean("pro", false).remove("token").apply() }
 
     fun start() = connect { queryPurchases("startup"); queryDetails() }
 
@@ -129,8 +134,9 @@ class BillingManager(
         if (!p.isAcknowledged) {
             client.acknowledgePurchase(AcknowledgePurchaseParams.newBuilder().setPurchaseToken(p.purchaseToken).build()) { }
         }
+        if (token != p.purchaseToken) prefs.edit().putString("token", p.purchaseToken).apply()
         if (!isPro || source != "startup") {
-            prefs.edit().putBoolean("pro", true).apply()
+            prefs.edit().putBoolean("pro", true).putString("token", p.purchaseToken).apply()
             onChanged(true, source)
         }
     }
