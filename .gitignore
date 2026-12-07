@@ -3,3 +3,5 @@
 app/release.keystore
 *.jks
 *.keystore
+server/wrangler.toml
+server/.wrangler/

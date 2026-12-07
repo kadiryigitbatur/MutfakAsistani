@@ -890,8 +890,11 @@ const I18N = {
    ===================================================================== */
 const $ = (s, r = document) => r.querySelector(s);
 const NATIVE = window.Android || null; // Android uygulamasında yerel köprü
-const EMBEDDED_KEY = ''; // derlemede doldurulur
-const apiKey = () => (settings.key || '').trim() || EMBEDDED_KEY;
+const EMBEDDED_KEY = ''; // sunucu yoksa derlemede doldurulur (eski yöntem)
+const PROXY_URL = '';    // derlemede doldurulur: Gemini istekleri bu sunucu üzerinden gider, anahtar telefonda durmaz
+const userKey = () => (settings.key || '').trim();
+const apiKey = () => userKey() || EMBEDDED_KEY || (PROXY_URL ? 'proxy' : '');
+const INSTALL_ID = (() => { let id = ''; try { id = localStorage.getItem('wwk-iid') || ''; if (!id) { id = (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2)); localStorage.setItem('wwk-iid', id); } } catch {} return id || 'anon'; })();
 const store = {
   get(k, d) { try { const v = localStorage.getItem('kitchen.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem('kitchen.' + k, JSON.stringify(v)); } catch {} }
@@ -905,6 +908,15 @@ window.fetch = async function (input, init) {
   const url = typeof input === 'string' ? input : '';
   const m = url.match(/^(https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/)([^:]+)(:generateContent.*)$/);
   if (!m) return _fetch(input, init);
+  // Kullanıcının kendi anahtarı yoksa istek World Wide Kitchen sunucusuna gider
+  if (PROXY_URL && !userKey()) {
+    m[1] = PROXY_URL + '/v1/models/';
+    m[3] = ':generateContent';
+    const h = Object.assign({}, (init && init.headers) || {});
+    delete h['x-goog-api-key'];
+    h['X-Install-Id'] = INSTALL_ID;
+    init = Object.assign({}, init, { headers: h });
+  }
   const first = decodeURIComponent(m[2]);
   const quick = !!(init && init.quick);   // restoran araması: uzun bekletme yok
   const models = quick ? [first, FALLBACK_MODELS.find(x => x !== first)] : [first, ...FALLBACK_MODELS.filter(x => x !== first)];
@@ -918,6 +930,7 @@ window.fetch = async function (input, init) {
         try { last = await _fetch(m[1] + encodeURIComponent(models[i]) + m[3], init); }
         catch (e) { if (e.name === 'AbortError') throw e; last = null; await sleep(1500); continue; }
         if (last.ok) return last;
+        if (last.status === 429 && last.headers.get('X-Limit')) return last;   // sunucunun günlük sınırı: tekrar deneme
         if (!transient(last.status)) break;
         if (k < tries - 1) await sleep(Math.min(8000, 2000 * 2 ** k) + Math.random() * 800);
       }
@@ -1546,7 +1559,7 @@ $('#m-body').addEventListener('click', e => {
 /* =====================================================================
    Yapay zekâ içeriğini bildir (Google Play üretken yapay zekâ politikası)
    ===================================================================== */
-const REPORT_URL = '';   // sunucu aracısı kurulunca bildirimler buraya da gönderilir
+const REPORT_URL = PROXY_URL ? PROXY_URL + '/v1/report' : '';   // bildirimler sunucuda 90 gün saklanır
 let reports = store.get('reports', []);
 let reportTarget = null, reportReason = '';
 function openReport(target) {

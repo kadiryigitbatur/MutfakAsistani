@@ -16,13 +16,56 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.3"
-      - name: API anahtarını uygulamaya göm
+      - name: Sunucuyu kur (Cloudflare)
+        id: srv
         env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then echo "::warning::Cloudflare secret'lari yok; eski yontem (anahtar uygulamada)"; exit 0; fi
+          API=https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          # KV deposu (kota, onbellek, bildirimler)
+          KV=$(curl -s -H "$AUTH" "$API/storage/kv/namespaces?per_page=100" | jq -r '.result[]? | select(.title=="wwk") | .id')
+          if [ -z "$KV" ]; then KV=$(curl -s -X POST -H "$AUTH" -H "Content-Type: application/json" "$API/storage/kv/namespaces" -d '{"title":"wwk"}' | jq -r '.result.id'); fi
+          if [ -z "$KV" ] || [ "$KV" = "null" ]; then echo "::error::KV olusturulamadi (token izinlerini kontrol edin)"; exit 1; fi
+          # workers.dev alt alan adi
+          SUB=$(curl -s -H "$AUTH" "$API/workers/subdomain" | jq -r '.result.subdomain // empty')
+          if [ -z "$SUB" ]; then
+            SUB="wwk-${CLOUDFLARE_ACCOUNT_ID:0:8}"
+            curl -s -X PUT -H "$AUTH" -H "Content-Type: application/json" "$API/workers/subdomain" -d "{\"subdomain\":\"$SUB\"}" | jq -c '.success,.errors'
+            SUB=$(curl -s -H "$AUTH" "$API/workers/subdomain" | jq -r '.result.subdomain // empty')
+          fi
+          if [ -z "$SUB" ]; then echo "::error::workers.dev alt alan adi alinamadi"; exit 1; fi
+          cd server
+          printf 'name = "wwk-api"\nmain = "worker.js"\ncompatibility_date = "2025-06-01"\nworkers_dev = true\n\n[[kv_namespaces]]\nbinding = "KV"\nid = "%s"\n' "$KV" > wrangler.toml
+          npx -y wrangler@4 deploy 2>&1 | tail -5
+          printf '%s' "$GEMINI_API_KEY" | npx -y wrangler@4 secret put GEMINI_API_KEY 2>&1 | tail -2
+          URL="https://wwk-api.$SUB.workers.dev"
+          for i in $(seq 1 12); do H=$(curl -s "$URL/v1/health" || true); echo "$H" | grep -q '"configured":true' && break; sleep 5; done
+          echo "saglik: $H"
+          echo "$H" | grep -q '"configured":true' || { echo "::error::Sunucu yanit vermedi: $URL"; exit 1; }
+          # gercek bir kisa istekle uc uca dene
+          CODE=$(curl -s -o /tmp/r.json -w "%{http_code}" -X POST "$URL/v1/models/gemini-2.5-flash-lite:generateContent" -H "Content-Type: application/json" -H "Origin: https://appassets.androidplatform.net" -H "X-Install-Id: ci-check-$GITHUB_RUN_NUMBER" -d '{"contents":[{"role":"user","parts":[{"text":"Say OK"}]}]}')
+          echo "::notice::Sunucu hazir: $URL (Gemini deneme yaniti HTTP $CODE)"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+      - name: Sunucu adresini uygulamaya ekle
+        env:
+          PROXY_URL: ${{ steps.srv.outputs.url }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           PLACES_API_KEY: ${{ secrets.PLACES_API_KEY }}
         run: |
-          sed -i "s|const EMBEDDED_KEY = '';|const EMBEDDED_KEY = '$GEMINI_API_KEY';|" app/src/main/assets/index.html && grep -c "const EMBEDDED_KEY = '$GEMINI_API_KEY'" app/src/main/assets/index.html
-          if [ -n "$PLACES_API_KEY" ]; then sed -i "s|const PLACES_KEY = '';|const PLACES_KEY = '$PLACES_API_KEY';|" app/src/main/assets/index.html; echo "Places anahtari eklendi"; else echo "Places anahtari yok: restoranlar Haritalar baglantisiyla"; fi
+          F=app/src/main/assets/index.html
+          if [ -n "$PROXY_URL" ]; then
+            sed -i "s|const PROXY_URL = '';|const PROXY_URL = '$PROXY_URL';|" $F && grep -c "const PROXY_URL = '$PROXY_URL'" $F
+            echo "::notice::Gemini anahtari uygulamaya GOMULMEDI; istekler sunucudan gider"
+          else
+            sed -i "s|const EMBEDDED_KEY = '';|const EMBEDDED_KEY = '$GEMINI_API_KEY';|" $F && grep -c "const EMBEDDED_KEY = '$GEMINI_API_KEY'" $F
+          fi
+          if [ -n "$PLACES_API_KEY" ]; then sed -i "s|const PLACES_KEY = '';|const PLACES_KEY = '$PLACES_API_KEY';|" $F; fi
+          # guvence: sunucu varken APK'da Gemini anahtari kalmamali
+          if [ -n "$PROXY_URL" ] && [ -n "$GEMINI_API_KEY" ] && grep -q "$GEMINI_API_KEY" -r app/src; then echo "::error::Anahtar APK'ya girmis"; exit 1; fi
       - name: İmza anahtarını hazırla
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
