@@ -908,6 +908,14 @@ window.fetch = async function (input, init) {
   const url = typeof input === 'string' ? input : '';
   const m = url.match(/^(https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/)([^:]+)(:generateContent.*)$/);
   if (!m) return _fetch(input, init);
+  // Kullanıcının kendi anahtarı geçersizse (silinmiş/eski) sunucuya geç ve kayıtlı anahtarı temizle
+  if (PROXY_URL && userKey()) {
+    const r = await _fetch(input, init);
+    if (![400, 401, 403].includes(r.status)) return r;
+    const txt = await r.clone().text().catch(() => '');
+    if (!/API[_ ]?key|API_KEY|UNAUTHENTICATED|PERMISSION_DENIED|credentials/i.test(txt)) return r;
+    settings.key = ''; store.set('settings', settings);
+  }
   // Kullanıcının kendi anahtarı yoksa istek World Wide Kitchen sunucusuna gider
   if (PROXY_URL && !userKey()) {
     m[1] = PROXY_URL + '/v1/models/';
